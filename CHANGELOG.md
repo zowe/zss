@@ -5,6 +5,7 @@ All notable changes to the ZSS package will be documented in this file.
 ## `3.7.0`
 
 - Bugfix: minor update of "ECHO" sample plugin [(#902)](https://github.com/zowe/zss/issues/902)
+- Bugfix: Prevent a stack buffer overflow when copying PDS members with long dataset names; validate name lengths and bound member path formatting.
 
 ## `3.6.0`
 - Bugfix: Prevent a stack buffer overflow when copying PDS members with long dataset names; validate name lengths and bound member path formatting.
