@@ -212,8 +212,9 @@ static bool isFileInsideDirectory(const char *directory, const char *file) {
   char realFile[COMMON_PATH_MAX] = {0};
 
   if (!realpath(file, realFile)) {
-    /* There is nothing to read, the file service reports the missing file. */
-    return true;
+    /* There is nothing to read, the file service reports the missing file.
+       Any other failure means the location could not be verified. */
+    return errno == ENOENT || errno == ENOTDIR;
   }
   if (!realpath(directory, realDirectory)) {
     return false;
