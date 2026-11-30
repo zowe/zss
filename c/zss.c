@@ -205,9 +205,13 @@ static bool hasParentDirectorySegment(StringList *parsedFile, int skipCount) {
   return false;
 }
 
-/* A path without ".." segments can still leave the directory through a
-   symbolic link, so compare the resolved locations. */
-static bool isFileInsideDirectory(const char *directory, const char *file) {
+/* Decide whether the requested file may be served from the plugin directory.
+   A path without ".." segments can still leave the directory through a
+   symbolic link, so the resolved locations are compared. A file that does not
+   exist is let through, the file service reports it as missing. A file that
+   resolves outside the directory, or whose location cannot be verified, is
+   refused. */
+static bool isSafeToServe(const char *directory, const char *file) {
   char realDirectory[COMMON_PATH_MAX] = {0};
   char realFile[COMMON_PATH_MAX] = {0};
 
@@ -240,7 +244,7 @@ static int serveWebContent(HttpService *service, HttpResponse *response){
   }
   char *fileFrag = stringListPrint(request->parsedFile, 4 /* skip PRODUCT/plugins/baseURI/web */, 1000, "/", 0);
   char *filename = stringConcatenate(response->slh, targetDirectory, fileFrag);
-  if (!isFileInsideDirectory(targetDirectory, filename)) {
+  if (!isSafeToServe(targetDirectory, filename)) {
     respondWithError(response, HTTP_STATUS_FORBIDDEN, "Invalid path");
     return 0;
   }
@@ -259,7 +263,7 @@ static int serveLibraryContent(HttpService *service, HttpResponse *response){
   }
   char *fileFrag = stringListPrint(request->parsedFile, 3 /* skip lib/identifier/libraryVersion */, 1000, "/", 0);
   char *filename = stringConcatenate(response->slh, targetDirectory, fileFrag);
-  if (!isFileInsideDirectory(targetDirectory, filename)) {
+  if (!isSafeToServe(targetDirectory, filename)) {
     respondWithError(response, HTTP_STATUS_FORBIDDEN, "Invalid path");
     return 0;
   }
