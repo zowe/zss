@@ -192,15 +192,15 @@ static int servePluginDefinitions(HttpService *service, HttpResponse *response){
 /* The URL segments after the plugin prefix are appended to a directory path,
    so a ".." segment would let a request leave that directory. */
 static bool hasParentDirectorySegment(StringList *parsedFile, int skipCount) {
-  StringListElt *elt = parsedFile ? firstStringListElt(parsedFile) : NULL;
-  int i;
-  for (i = 0; elt && i < skipCount; i++) {
-    elt = elt->next;
+  if (!parsedFile) {
+    return false;
   }
-  for (; elt; elt = elt->next) {
-    if (elt->string && !strcmp(elt->string, "..")) {
+  int position = 0;
+  for (StringListElt *elt = firstStringListElt(parsedFile); elt; elt = elt->next) {
+    if (position >= skipCount && elt->string && !strcmp(elt->string, "..")) {
       return true;
     }
+    position++;
   }
   return false;
 }
