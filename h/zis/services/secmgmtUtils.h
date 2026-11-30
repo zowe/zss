@@ -16,6 +16,8 @@
 #include "radmin.h"
 
 bool secmgmtGetCallerUserID(RadminUserID *caller);
+bool secmgmtIsValidTSSACID(const char *value, size_t length);
+bool secmgmtIsValidTSSResource(const char *value, size_t length);
                                       
 #endif
 

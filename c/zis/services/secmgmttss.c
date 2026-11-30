@@ -1418,6 +1418,12 @@ int zisGenresAccessListServiceFunctionTSS(CrossMemoryServerGlobalArea *globalAre
     return parmValidateRC;
   }
 
+  /* The profile is embedded in the TSS command, see below. */
+  if (!secmgmtIsValidTSSResource(localParmList.profile.value,
+                                 localParmList.profile.length)) {
+    return RC_ZIS_ACSLSRV_INVALID_CHARACTERS;
+  }
+
   int traceLevel = localParmList.traceLevel;
   if (globalArea->pcLogLevel > traceLevel) {
     traceLevel = globalArea->pcLogLevel;
@@ -1752,6 +1758,11 @@ int zisGroupAccessListServiceFunctionTSS(CrossMemoryServerGlobalArea *globalArea
     return parmValidateRC;
   }
 
+  if (!secmgmtIsValidTSSACID(localParmList.group.value,
+                             localParmList.group.length)) {
+    return RC_ZIS_GRPALSRV_INVALID_CHARACTERS;
+  }
+
   int traceLevel = localParmList.traceLevel;
   if (globalArea->pcLogLevel > traceLevel) {
     traceLevel = globalArea->pcLogLevel;
@@ -2028,6 +2039,16 @@ static int executeAdminCommand(RadminStatus *radminStatus,
   return radminActionRC;
 }
 
+static int validateGroupParmListForTSS(const ZISGroupAdminServiceParmList *parmList) {
+  if (!secmgmtIsValidTSSACID(parmList->group.value, parmList->group.length) ||
+      !secmgmtIsValidTSSACID(parmList->superiorGroup.value,
+                             parmList->superiorGroup.length) ||
+      !secmgmtIsValidTSSACID(parmList->user.value, parmList->user.length)) {
+    return RC_ZIS_GRPASRV_INVALID_CHARACTERS;
+  }
+  return RC_ZIS_GRPASRV_OK;
+}
+
 /* The entry point into the group admin endpoint logic. */
 int zisGroupAdminServiceFunctionTSS(CrossMemoryServerGlobalArea *globalArea,
                                     CrossMemoryService *service, void *parm) {
@@ -2044,6 +2065,11 @@ int zisGroupAdminServiceFunctionTSS(CrossMemoryServerGlobalArea *globalArea,
                                    sizeof(localParmList));
 
   int parmValidateRC = validateGroupParmList(&localParmList);
+  if (parmValidateRC != RC_ZIS_GRPASRV_OK) {
+    return parmValidateRC;
+  }
+
+  parmValidateRC = validateGroupParmListForTSS(&localParmList);
   if (parmValidateRC != RC_ZIS_GRPASRV_OK) {
     return parmValidateRC;
   }
@@ -2531,6 +2557,16 @@ static int handleDefineProfile(ZISGenresAdminServiceParmList *localParmList, cha
   return radminRC;
 }
 
+static int validateGenresParmListForTSS(const ZISGenresAdminServiceParmList *parmList) {
+  if (!secmgmtIsValidTSSResource(parmList->profile.value,
+                                 parmList->profile.length) ||
+      !secmgmtIsValidTSSACID(parmList->owner.value, parmList->owner.length) ||
+      !secmgmtIsValidTSSACID(parmList->user.value, parmList->user.length)) {
+    return RC_ZIS_GSADMNSRV_INVALID_CHARACTERS;
+  }
+  return RC_ZIS_GSADMNSRV_OK;
+}
+
 /* Entry point into the genres profile admin endpoint logic */             
 int zisGenresProfileAdminServiceFunctionTSS(CrossMemoryServerGlobalArea *globalArea,
                                             CrossMemoryService *service, void *parm) {
@@ -2547,6 +2583,11 @@ int zisGenresProfileAdminServiceFunctionTSS(CrossMemoryServerGlobalArea *globalA
                                    sizeof(localParmList));
 
   int parmValidateRC = validateGenresParmList(&localParmList);
+  if (parmValidateRC != RC_ZIS_GSADMNSRV_OK) {
+    return parmValidateRC;
+  }
+
+  parmValidateRC = validateGenresParmListForTSS(&localParmList);
   if (parmValidateRC != RC_ZIS_GSADMNSRV_OK) {
     return parmValidateRC;
   }
@@ -3136,6 +3177,25 @@ int zisGenresProfilesServiceFunctionTSS(CrossMemoryServerGlobalArea *globalArea,
   const char *startProfileNullTerm = localParmList.startProfile.length > 0 ?
                                      profileNameBuffer : NULL;                                                
 
+  /* A start profile that ends with a "." is a prefix to search by. It is
+   * embedded in a TSS command later on, so it must not be able to alter that
+   * command. Any other start profile is only ever compared with the profiles
+   * that were found, so it is left alone.
+   */
+  bool searchByPrefix = FALSE;
+  if (startProfileNullTerm) {
+    size_t startProfileLength = strlen(startProfileNullTerm);
+    if (startProfileLength > 0 &&
+        startProfileNullTerm[startProfileLength - 1] == '.') {
+      searchByPrefix = TRUE;
+    }
+  }
+  if (searchByPrefix &&
+      !secmgmtIsValidTSSResource(profileNameBuffer,
+                                 localParmList.startProfile.length)) {
+    return RC_ZIS_GRPRFSRV_INVALID_CHARACTERS;
+  }
+
   CrossMemoryServerConfigParm userClassParm = {0};
   int getParmRC = cmsGetConfigParm(&globalArea->serverName,
                                    ZIS_PARMLIB_PARM_SECMGMT_USER_CLASS,
@@ -3197,12 +3257,8 @@ int zisGenresProfilesServiceFunctionTSS(CrossMemoryServerGlobalArea *globalArea,
     .extractGeneric = TRUE
   };
   
-  bool searchByPrefix = FALSE;
-  if (startProfileNullTerm) {
-    if (startProfileNullTerm[strlen(startProfileNullTerm) - 1] == '.') {
-      searchByPrefix = TRUE;
-      parms.extractGeneric = FALSE;
-    }
+  if (searchByPrefix) {
+    parms.extractGeneric = FALSE;
   }
   
   /* This won't work with pagination at this time. We should expect unintended results,
@@ -3255,7 +3311,7 @@ int zisGenresProfilesServiceFunctionTSS(CrossMemoryServerGlobalArea *globalArea,
       if (!isProfileFound) {
         isProfileFound = findStartProfile(tmpResultBuffer, parms.profilesExtracted, startProfileNullTerm, &foundAt);
         if (!isProfileFound) {
-          CMS_DEBUG2(globalArea, traceLevel, "Profile was not found on current interation, clearing buffer...\n");
+          CMS_DEBUG2(globalArea, traceLevel, "Profile was not found on current iteration, clearing buffer...\n");
           memset(tmpResultBuffer, 0, tmpResultBufferSize); /* We found nothing of value, just clear the array. */
         }
         
