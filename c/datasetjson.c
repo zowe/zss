@@ -2392,13 +2392,39 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
       state->type = VSAM_TYPE_ESDS;
     }
     inACB = openACB(ddname, ACB_MODE_INPUT, macrfParms, 0, rplParms, maxlrecl, maxbuffer);
-    if (!inACB) {
-      /* Failed to open ACB! */
-      /* TODO: free the few things that we created above that will leak */
-      respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR,"ACB Not Opened");
+    ACBCommon *openedACB = inACB ? (ACBCommon *)(inACB+ACB_COMMON_OFFSET+8) : NULL;
+    /* openACB returns its allocated block even when OPEN fails. Check ACBOPEN
+       before caching it or issuing POINT/GET through its interface routine. */
+    if (openedACB == NULL || !(openedACB->openFlags & 0x10)) {
+      char errorMessage[ERROR_MESSAGE_BUFFER_SIZE];
+      if (openedACB != NULL) {
+        snprintf(errorMessage, sizeof(errorMessage),
+                 "VSAM OPEN failed for DD '%8.8s': ACBERFLG=0x%02X",
+                 ddname, (unsigned char)openedACB->erFlags);
+        /* OPEN did not establish a connection, so free the allocation without CLOSE. */
+        RPLCommon *unopenedRPL = (RPLCommon *)(inACB+RPL_COMMON_OFFSET+8);
+        int acbSize = openedACB->acbLen + unopenedRPL->rplLen + 8;
+        safeFree31(inACB, acbSize);
+      } else {
+        snprintf(errorMessage, sizeof(errorMessage), "ACB Not Opened");
+      }
+      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "%s\n", errorMessage);
+      DynallocDDName daDDName;
+      memcpy(daDDName.name, ddname, sizeof(daDDName.name));
+      int daSysRC = 0;
+      int daSysRSN = 0;
+      int daRC = dynallocUnallocDatasetByDDName(&daDDName, DYNALLOC_UNALLOC_FLAG_NONE,
+                                               &daSysRC, &daSysRSN);
+      if (daRC != RC_DYNALLOC_OK) {
+        zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+                "Unable to unallocate DD '%8.8s' after failed VSAM OPEN: rc=%d sysRC=%d sysRSN=0x%08X\n",
+                daDDName.name, daRC, daSysRC, daSysRSN);
+      }
+      safeFree(dsnUidPair, 44+8+1);
+      safeFree((char*)state, sizeof(StatefulACB));
+      respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, errorMessage);
       return;
     }
-    ACBCommon *openedACB = (ACBCommon *)(inACB+ACB_COMMON_OFFSET+8);
     zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
             "VSAM OPEN returned: DD='%8.8s' ACB=%p openFlags=0x%02X erFlags=0x%02X interface=0x%08X\n",
             ddname, inACB, (unsigned char)openedACB->openFlags,
