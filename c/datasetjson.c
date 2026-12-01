@@ -422,10 +422,24 @@ int streamVSAMDataset(HttpResponse* response, char *acb, int maxRecordLength, in
   int bytesRead = 0;
   int rbaFound = 0;
   int status = 0;
+  int firstGet = TRUE;
 
   /* TODO: limit the bytes or records returned if those values are set */
   while (!(rpl->status)) {
+    if (firstGet) {
+      ACBCommon *common = (ACBCommon *)(acb+ACB_COMMON_OFFSET+8);
+      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+              "VSAM first GET: ACB=%p openFlags=0x%02X erFlags=0x%02X interface=0x%08X RPL=%p buffer=%p bufLen=%d\n",
+              acb, (unsigned char)common->openFlags, (unsigned char)common->erFlags,
+              common->interRoutPoint, rpl, buffer, rpl->bufLen);
+    }
     status = getRecord(acb, buffer, &bytesRead);
+    if (firstGet) {
+      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+              "VSAM first GET returned: ACB=%p rc=%d status=0x%02X feedback=0x%06X bytesRead=%d\n",
+              acb, status, rpl->status, rpl->feedback, bytesRead);
+      firstGet = FALSE;
+    }
     /* TODO: if the user enters a parm to skip the first record, we can call continue in this loop after getRecord, but before JSON gets sent */
     if (bytesRead > bufferSize) {
       zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "CRITICAL ERROR: Catalog was wrong about maximum record size.\n");
@@ -2384,7 +2398,11 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
       respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR,"ACB Not Opened");
       return;
     }
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "ACB for %s opened at %08x\n", ddname, inACB);
+    ACBCommon *openedACB = (ACBCommon *)(inACB+ACB_COMMON_OFFSET+8);
+    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+            "VSAM OPEN returned: DD='%8.8s' ACB=%p openFlags=0x%02X erFlags=0x%02X interface=0x%08X\n",
+            ddname, inACB, (unsigned char)openedACB->openFlags,
+            (unsigned char)openedACB->erFlags, openedACB->interRoutPoint);
     /* TODO: if the user submits a start key parm, enter it in the point function calls below */
     state->acb = inACB;
     switch (state->type) {
@@ -2419,13 +2437,22 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
     }
     if (!addStatefulACB(cache, state)) {
       /* a request for the same dataset and user opened an ACB at the same time and was cached first */
-      closeACB(inACB,ACB_MODE_INPUT);
+      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+              "Concurrent VSAM open cleanup: closing ACB=%p DD='%8.8s'\n", inACB, ddname);
+      int closeRC = closeACB(inACB,ACB_MODE_INPUT);
+      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+              "Concurrent VSAM open cleanup: CLOSE returned rc=%d DD='%8.8s'\n", closeRC, ddname);
       DynallocDDName daDDName;
       memcpy(daDDName.name, ddname, sizeof(daDDName.name));
       int daSysRC = 0;
       int daSysRSN = 0;
+      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+              "Concurrent VSAM open cleanup: unallocating DD='%8.8s'\n", daDDName.name);
       int daRC = dynallocUnallocDatasetByDDName(&daDDName, DYNALLOC_UNALLOC_FLAG_NONE,
                                                &daSysRC, &daSysRSN);
+      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+              "Concurrent VSAM open cleanup: unallocation returned DD='%8.8s' rc=%d sysRC=%d sysRSN=0x%08X\n",
+              daDDName.name, daRC, daSysRC, daSysRSN);
       if (daRC != RC_DYNALLOC_OK) {
         zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
                 "Unable to unallocate DD '%8.8s' after concurrent VSAM open: rc=%d sysRC=%d sysRSN=0x%08X\n",
