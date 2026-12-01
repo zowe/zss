@@ -3,7 +3,7 @@
 All notable changes to the ZSS package will be documented in this file.
 
 ## `3.7.0`
-
+- Bugfix: Concurrent requests to `/datasetMetadata/hlq` and `/VSAMdatasetContents` no longer race on the shared state. [(#923)](https://github.com/zowe/zss/pull/923)
 - Bugfix: minor update of "ECHO" sample plugin [(#902)](https://github.com/zowe/zss/issues/902)
 
 ## `3.6.0`
