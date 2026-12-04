@@ -1026,7 +1026,9 @@ static bool isWholeDatasetPathValid(const char *path) {
     return false;
   }
 
-  /* The validated path has paired parentheses only when it names a member. */
+  /* isDatasetPathValid accepts both DSN and DSN(MEMBER) and rejects
+   * unbalanced parentheses, so any '(' means a member is present.
+   * A whole-dataset path must not have one. */
   return strchr(path, '(') == NULL;
 }
 
