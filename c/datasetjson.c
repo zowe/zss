@@ -2263,9 +2263,18 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
       }
       freeEntryDataSet(entrySet);
 
-      EntryDataSet *entrySet = returnEntries(dsnData, clusterTypesAllowed, clusterTypesCount, 0, defaultVSAMCSIFields, defaultVSAMCSIFieldCount, NULL, NULL, returnParms);
+      /* Replace the owned result so the final cleanup frees the DATA lookup,
+         not the cluster result that was just freed. */
+      entrySet = returnEntries(dsnData, clusterTypesAllowed, clusterTypesCount, 0, defaultVSAMCSIFields, defaultVSAMCSIFieldCount, NULL, NULL, returnParms);
+      if (entrySet->length == 0) {
+        freeEntryDataSet(entrySet);
+        safeFree31((char*)returnParms,sizeof(csi_parmblock));
+        respondWithError(response, HTTP_STATUS_BAD_REQUEST,"Not Found in Catalog");
+        return;
+      }
       entry = entrySet->entries[0];
-    } else if (entry->type != 'D') {
+    }
+    if (entry->type != 'D') {
       freeEntryDataSet(entrySet);
       safeFree31((char*)returnParms,sizeof(csi_parmblock));
       respondWithError(response, HTTP_STATUS_BAD_REQUEST,"Not Found in Catalog");
