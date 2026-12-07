@@ -2510,10 +2510,20 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
 
   finishResponse(response);
   if (closeAfter == TRUE){
-    closeACB(inACB,ACB_MODE_INPUT);
+    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+            "VSAM closeAfter cleanup: closing ACB=%p state=%p\n", inACB, state);
+    int closeRC = closeACB(inACB,ACB_MODE_INPUT);
+    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+            "VSAM closeAfter cleanup: CLOSE returned rc=%d state=%p\n", closeRC, state);
     removeStatefulACB(cache, state);
+    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+            "VSAM closeAfter cleanup: removed state=%p, freeing key=%p\n", state, state->dsnUidPair);
     safeFree(state->dsnUidPair, 44+8+1);
+    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+            "VSAM closeAfter cleanup: freeing state=%p\n", state);
     safeFree((char*)state,sizeof(StatefulACB));
+    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+            "VSAM closeAfter cleanup: complete\n");
   } else {
     releaseStatefulACB(cache, state);
   }
