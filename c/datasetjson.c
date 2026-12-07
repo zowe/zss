@@ -422,24 +422,10 @@ int streamVSAMDataset(HttpResponse* response, char *acb, int maxRecordLength, in
   int bytesRead = 0;
   int rbaFound = 0;
   int status = 0;
-  int firstGet = TRUE;
 
   /* TODO: limit the bytes or records returned if those values are set */
   while (!(rpl->status)) {
-    if (firstGet) {
-      ACBCommon *common = (ACBCommon *)(acb+ACB_COMMON_OFFSET+8);
-      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-              "VSAM first GET: ACB=%p openFlags=0x%02X erFlags=0x%02X interface=0x%08X RPL=%p buffer=%p bufLen=%d\n",
-              acb, (unsigned char)common->openFlags, (unsigned char)common->erFlags,
-              common->interRoutPoint, rpl, buffer, rpl->bufLen);
-    }
     status = getRecord(acb, buffer, &bytesRead);
-    if (firstGet) {
-      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-              "VSAM first GET returned: ACB=%p rc=%d status=0x%02X feedback=0x%06X bytesRead=%d\n",
-              acb, status, rpl->status, rpl->feedback, bytesRead);
-      firstGet = FALSE;
-    }
     /* TODO: if the user enters a parm to skip the first record, we can call continue in this loop after getRecord, but before JSON gets sent */
     if (bytesRead > bufferSize) {
       zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "CRITICAL ERROR: Catalog was wrong about maximum record size.\n");
