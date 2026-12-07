@@ -52,7 +52,8 @@ typedef struct serveVSAMCache_tag{
 } serveVSAMCache;
 
 typedef struct StatefulACB_tag {
-  char *acb; /* contains 8-byte plist */
+  char *acb; /* contains 8-byte plist; used only by the opening request while inUse.
+                NULL in an idle entry, which records EOF without retaining a live ACB. */
 #define VSAM_TYPE_KSDS  1
 #define VSAM_TYPE_ESDS  2
 #define VSAM_TYPE_LDS   3

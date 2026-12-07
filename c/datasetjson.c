@@ -1419,6 +1419,7 @@ static void updateDatasetWithJSON(HttpResponse *response, JsonObject *json, char
   own subtask. The lock protects the hashtable and the inUse flag of its entries, and is never held while using
   an ACB or writing a response. An ACB, its RPL and its search argument are a cursor that must not be shared, so
   an entry is used by one request at a time: a request that finds the entry it needs in use is refused.
+  OPEN and CLOSE must run in the same request task. Idle entries retain only EOF, never an open ACB.
  */
 
 /* Returns the entry for the key claimed for the caller, or NULL if there is none or it is in use.
@@ -1495,6 +1496,11 @@ static void updateVSAMDatasetWithJSON(HttpResponse *response, JsonObject *json, 
 
   if (outACB == NULL) { /* TODO: openACB for output */
     /* TODO: open CSI to find relevant fields if ACB needs to be opened. */
+    if (state != NULL) {
+      releaseStatefulACB(cache, state);
+    }
+    respondWithError(response, HTTP_STATUS_BAD_REQUEST, "Dataset is not open for update");
+    return;
   }
   RPLCommon *rpl = (RPLCommon *)(outACB+RPL_COMMON_OFFSET+8);
   maxRecordLength = rpl->bufLen;
@@ -2187,6 +2193,31 @@ void respondWithDataset(HttpResponse* response, char* absolutePath, int jsonMode
 #define CSI_VSAMTYPE_VRRDS 0x0001
 #define CSI_VSAMTYPE_CLOER 0x0020 /* Error on last close - stats may be inaccurate */
 
+#ifdef __ZOWE_OS_ZOS
+/* Called only by the request that opened the ACB, before publishing an EOF entry. */
+static int closeVSAMRead(StatefulACB *state, const char *ddname, int keyLen) {
+  zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+          "VSAM read cleanup: closing ACB=%p DD='%8.8s'\n", state->acb, ddname);
+  int closeRC = closeACB(state->acb, ACB_MODE_INPUT);
+  state->acb = NULL;
+  zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+          "VSAM read cleanup: CLOSE returned rc=%d DD='%8.8s'\n", closeRC, ddname);
+  if (state->type == VSAM_TYPE_KSDS) {
+    safeFree(state->argPtr.key, keyLen+1);
+    state->argPtr.key = NULL;
+  }
+  DynallocDDName daDDName;
+  memcpy(daDDName.name, ddname, sizeof(daDDName.name));
+  int daSysRC = 0, daSysRSN = 0;
+  int daRC = dynallocUnallocDatasetByDDName(&daDDName, DYNALLOC_UNALLOC_FLAG_NONE,
+                                          &daSysRC, &daSysRSN);
+  zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+          "VSAM read cleanup: unallocation returned DD='%8.8s' rc=%d sysRC=%d sysRSN=0x%08X\n",
+          daDDName.name, daRC, daSysRC, daSysRSN);
+  return closeRC == 0 && daRC == RC_DYNALLOC_OK;
+}
+#endif
+
 /* In development - this is hardcoded for now */
 void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSAMCache *cache, int jsonMode) {
 #ifdef __ZOWE_OS_ZOS
@@ -2310,6 +2341,7 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
 
   char *dsnUidPair = safeMalloc(44+8+1, "DSN,UID Pair Entry");  /* becomes the key owned by the StatefulACB if one is added below */
   memset(dsnUidPair, ' ', 44+8);
+  dsnUidPair[44+8] = '\0';
   memcpy(dsnUidPair, dsnData, 44);
   memcpy(dsnUidPair+44, username, 8);
   int isBusy = FALSE;
@@ -2319,36 +2351,38 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
     respondWithError(response, HTTP_STATUS_TOO_MANY_REQUESTS, "Dataset is in use by another request");
     return;
   }
-  char *inACB = state ? state->acb : NULL;
-  int searchArg = 0;
-  void *argPtr = NULL;
-
-  if (inACB) { /* an ACB exists */
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "ACB found at 0x%0x\n", inACB);
-    /* TODO: if opened for output, close and reopen for input by preserving existing macrf, rpl, maxrecl parms. Reset arg. */
-    /* TODO: if the user submits a start key parm, this is where it should be entered */
-    switch (state->type) {
-      case VSAM_TYPE_KSDS:
-        argPtr = state->argPtr.key;
-        break;
-      case VSAM_TYPE_ESDS:
-        argPtr = &(state->argPtr.rba);
-        break;
-      case VSAM_TYPE_LDS:
-        argPtr = &(state->argPtr.ci);
-        break;
-      case VSAM_TYPE_RRDS:
-        argPtr = &(state->argPtr.record);
-        break;
-    }
+  if (state != NULL) {
+    /* A completed read retains only EOF. Never reuse or close an ACB from
+       another request task. closeAfter clears the logical cursor. */
     safeFree(dsnUidPair, 44+8+1);
-  } else { /* need to open an ACB */
+    jsonPrinter *jPrinter = respondWithJsonPrinter(response);
+    setResponseStatus(response, 200, "OK");
+    setDefaultJSONRESTHeaders(response);
+    writeHeader(response);
+    jsonStart(jPrinter);
+    jsonStartArray(jPrinter, "records");
+    jsonEndArray(jPrinter);
+    jsonEnd(jPrinter);
+    if (closeAfter) {
+      removeStatefulACB(cache, state);
+      safeFree(state->dsnUidPair, 44+8+1);
+      safeFree((char*)state, sizeof(StatefulACB));
+    } else {
+      releaseStatefulACB(cache, state);
+    }
+    finishResponse(response);
+    return;
+  }
+
+  char *inACB = NULL;
+  void *argPtr = NULL;
+  char ddname[9] = "MVD00000";
+  { /* need to open an ACB */
     zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "about to dynalloc a DD to %s\n", dsn);
     DynallocInputParms inputParms;
     memcpy(inputParms.dsName, dsn, DATASET_NAME_LEN);
     memcpy(inputParms.ddName, "MVD00000", DD_NAME_LEN);
     inputParms.disposition = DISP_SHARE;
-    char ddname[9] = "MVD00000";
     returnCode = dynallocDataset(&inputParms, &reasonCode);
 
     int ddNumber = 1;
@@ -2360,6 +2394,7 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
     }
     if (returnCode) {
       zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "Dynalloc RC = %d, reasonCode = %x\n", returnCode, reasonCode);
+      safeFree(dsnUidPair, 44+8+1);
       respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Unable to allocate a DD for ACB");
       return;
     }
@@ -2452,7 +2487,9 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
 
     if (returnCode) {
       zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "point failed with RC = %08x\n", returnCode);
-      /* TODO: free the few things that we created above that will otherwise leak */
+      closeVSAMRead(state, ddname, keyLen);
+      safeFree(dsnUidPair, 44+8+1);
+      safeFree((char*)state, sizeof(StatefulACB));
       respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Could not POINT to the designated search argument.");
       return;
     }
@@ -2508,25 +2545,18 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
   jsonEnd(jPrinter);
   dumpbuffer((char *)state, sizeof(StatefulACB));
 
-  finishResponse(response);
-  if (closeAfter == TRUE){
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-            "VSAM closeAfter cleanup: closing ACB=%p state=%p\n", inACB, state);
-    int closeRC = closeACB(inACB,ACB_MODE_INPUT);
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-            "VSAM closeAfter cleanup: CLOSE returned rc=%d state=%p\n", closeRC, state);
+  /* The current reader runs to EOF (pagination is not implemented). Keep only
+     that logical position; VSAM resources must not outlive their opening task. */
+  int atEOF = inRPL->status && (inRPL->feedback & 0xFF) == 0x04;
+  int cleanupOK = closeVSAMRead(state, ddname, keyLen);
+  if (closeAfter || !atEOF || !cleanupOK) {
     removeStatefulACB(cache, state);
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-            "VSAM closeAfter cleanup: removed state=%p, freeing key=%p\n", state, state->dsnUidPair);
     safeFree(state->dsnUidPair, 44+8+1);
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-            "VSAM closeAfter cleanup: freeing state=%p\n", state);
     safeFree((char*)state,sizeof(StatefulACB));
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-            "VSAM closeAfter cleanup: complete\n");
   } else {
     releaseStatefulACB(cache, state);
   }
+  finishResponse(response);
 
 #endif /* __ZOWE_OS_ZOS */
 }
