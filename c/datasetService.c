@@ -250,6 +250,7 @@ void installVSAMDatasetContentsService(HttpServer *server) {
   httpService->doImpersonation = TRUE;
   httpService->serviceFunction = serveVSAMDatasetContents;
   /* TODO: add VSAM params */
+  /* closeAfter no longer has an effect, and is kept so that requests which send it are still accepted */
   httpService->paramSpecList = makeStringParamSpec("closeAfter",SERVICE_ARG_OPTIONAL, NULL);
   serveVSAMCache *cache = (serveVSAMCache *) safeMalloc(sizeof(serveVSAMCache), "Pointer to VSAM Cache");
   cache->acbTable = htCreate(0x2000,stringHash,stringCompare,NULL,NULL);

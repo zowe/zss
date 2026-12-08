@@ -52,8 +52,7 @@ typedef struct serveVSAMCache_tag{
 } serveVSAMCache;
 
 typedef struct StatefulACB_tag {
-  char *acb; /* contains 8-byte plist; used only by the opening request while inUse.
-                NULL in an idle entry, which records EOF without retaining a live ACB. */
+  char *acb; /* contains 8-byte plist; used only by the request that opened it */
 #define VSAM_TYPE_KSDS  1
 #define VSAM_TYPE_ESDS  2
 #define VSAM_TYPE_LDS   3
@@ -65,8 +64,8 @@ typedef struct StatefulACB_tag {
     int ci;
     int record;
   } argPtr;
-  char *dsnUidPair; /* the key of this entry in acbTable, which the entry owns */
-  int inUse;        /* TRUE while a request is using this entry, guarded by serveVSAMCache.lock */
+  int inUse; /* TRUE while a request is using an entry of acbTable, guarded by serveVSAMCache.lock.
+                Not used by reads, whose state is private to the request. */
 } StatefulACB;
 
 int streamDataset(char *filename, int recordLength, jsonPrinter *jPrinter);

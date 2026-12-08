@@ -1415,11 +1415,13 @@ static void updateDatasetWithJSON(HttpResponse *response, JsonObject *json, char
 
 #ifdef __ZOWE_OS_ZOS
 /*
-  The cache of open ACBs is shared by every request to the VSAM dataset service, and each request runs in its
+  The table of ACBs is shared by every request to the VSAM dataset service, and each request runs in its
   own subtask. The lock protects the hashtable and the inUse flag of its entries, and is never held while using
   an ACB or writing a response. An ACB, its RPL and its search argument are a cursor that must not be shared, so
   an entry is used by one request at a time: a request that finds the entry it needs in use is refused.
-  OPEN and CLOSE must run in the same request task. Idle entries retain only EOF, never an open ACB.
+  Reads do not use the table: OPEN and CLOSE must run in the same request task, so each read opens, reads and
+  closes an ACB of its own and leaves nothing behind. Only the unfinished update path looks an entry up, and
+  nothing adds one yet.
  */
 
 /* Returns the entry for the key claimed for the caller, or NULL if there is none or it is in use.
@@ -1443,27 +1445,6 @@ static StatefulACB *claimStatefulACB(serveVSAMCache *cache, char *dsnUidPair, in
 static void releaseStatefulACB(serveVSAMCache *cache, StatefulACB *state) {
   pthread_mutex_lock(&cache->lock);
   state->inUse = FALSE;
-  pthread_mutex_unlock(&cache->lock);
-}
-
-/* Adds a newly opened entry, claimed for the caller. Returns FALSE and adds nothing if another request
-   added an entry for the same key while this one was opening its ACB. */
-static int addStatefulACB(serveVSAMCache *cache, StatefulACB *state) {
-  int added = FALSE;
-  pthread_mutex_lock(&cache->lock);
-  if (htGet(cache->acbTable, state->dsnUidPair) == NULL) {
-    state->inUse = TRUE;
-    htPut(cache->acbTable, state->dsnUidPair, state);
-    added = TRUE;
-  }
-  pthread_mutex_unlock(&cache->lock);
-  return added;
-}
-
-/* Takes an entry claimed by the caller out of the cache, after which nobody else can find it */
-static void removeStatefulACB(serveVSAMCache *cache, StatefulACB *state) {
-  pthread_mutex_lock(&cache->lock);
-  htRemove(cache->acbTable, state->dsnUidPair);
   pthread_mutex_unlock(&cache->lock);
 }
 
@@ -2194,7 +2175,7 @@ void respondWithDataset(HttpResponse* response, char* absolutePath, int jsonMode
 #define CSI_VSAMTYPE_CLOER 0x0020 /* Error on last close - stats may be inaccurate */
 
 #ifdef __ZOWE_OS_ZOS
-/* Called only by the request that opened the ACB, before publishing an EOF entry. */
+/* Called only by the request that opened the ACB: closes it, frees the key buffer and unallocates the DD. */
 static int closeVSAMRead(StatefulACB *state, const char *ddname, int keyLen) {
   zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
           "VSAM read cleanup: closing ACB=%p DD='%8.8s'\n", state->acb, ddname);
@@ -2222,11 +2203,7 @@ static int closeVSAMRead(StatefulACB *state, const char *ddname, int keyLen) {
 void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSAMCache *cache, int jsonMode) {
 #ifdef __ZOWE_OS_ZOS
   zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "begin %s\n", __FUNCTION__);
-  HttpRequest *request = response->request;
-
-  HttpRequestParam *closeParam = getCheckedParam(request,"closeAfter");
-  char *closeArg = (closeParam ? closeParam->stringValue : NULL);
-  int closeAfter = (closeArg != NULL && !strcmp(closeArg,"true"));
+  /* The closeAfter parameter is still accepted, but has no effect: every read closes its ACB. */
 
   int returnCode;
   int reasonCode;
@@ -2241,7 +2218,6 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
     respondWithError(response, HTTP_STATUS_BAD_REQUEST, "Dataset Name must be 44 bytes of less");
     return;
   }
-  char *username = response->request->username;
 
   int          maxRecords = 0;
   int          maxBytes = 0;
@@ -2339,40 +2315,12 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
   freeEntryDataSet(entrySet);
   safeFree31((char*)returnParms,sizeof(csi_parmblock));
 
-  char *dsnUidPair = safeMalloc(44+8+1, "DSN,UID Pair Entry");  /* becomes the key owned by the StatefulACB if one is added below */
-  memset(dsnUidPair, ' ', 44+8);
-  dsnUidPair[44+8] = '\0';
-  memcpy(dsnUidPair, dsnData, 44);
-  memcpy(dsnUidPair+44, username, 8);
-  int isBusy = FALSE;
-  StatefulACB *state = claimStatefulACB(cache, dsnUidPair, &isBusy);
-  if (isBusy) {
-    safeFree(dsnUidPair, 44+8+1);
-    respondWithError(response, HTTP_STATUS_TOO_MANY_REQUESTS, "Dataset is in use by another request");
-    return;
-  }
-  if (state != NULL) {
-    /* A completed read retains only EOF. Never reuse or close an ACB from
-       another request task. closeAfter clears the logical cursor. */
-    safeFree(dsnUidPair, 44+8+1);
-    jsonPrinter *jPrinter = respondWithJsonPrinter(response);
-    setResponseStatus(response, 200, "OK");
-    setDefaultJSONRESTHeaders(response);
-    writeHeader(response);
-    jsonStart(jPrinter);
-    jsonStartArray(jPrinter, "records");
-    jsonEndArray(jPrinter);
-    jsonEnd(jPrinter);
-    if (closeAfter) {
-      removeStatefulACB(cache, state);
-      safeFree(state->dsnUidPair, 44+8+1);
-      safeFree((char*)state, sizeof(StatefulACB));
-    } else {
-      releaseStatefulACB(cache, state);
-    }
-    finishResponse(response);
-    return;
-  }
+  /* The ACB, its RPL and its search argument belong to this request alone and are released before it
+     returns. Nothing is put in the shared table, so requests for the same dataset do not refuse each other,
+     every read starts from the beginning, and a request that fails leaves no entry behind. */
+  StatefulACB readState;
+  memset(&readState, 0, sizeof(readState));
+  StatefulACB *state = &readState;
 
   char *inACB = NULL;
   void *argPtr = NULL;
@@ -2394,15 +2342,12 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
     }
     if (returnCode) {
       zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "Dynalloc RC = %d, reasonCode = %x\n", returnCode, reasonCode);
-      safeFree(dsnUidPair, 44+8+1);
       respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Unable to allocate a DD for ACB");
       return;
     }
 
     int macrfParms = 0;
     maxbuffer = maxlrecl;
-    state = (StatefulACB *)safeMalloc(sizeof(StatefulACB), "Stateful ACB Entry");
-    state->dsnUidPair = dsnUidPair;
     if (vsamType & CSI_VSAMTYPE_KSDS) {
       macrfParms = ACB_MACRF_KEY | ACB_MACRF_SEQ | ACB_MACRF_IN;
       rplParms = RPL_OPTCD_KEY | RPL_OPTCD_SEQ;
@@ -2424,7 +2369,7 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
     inACB = openACB(ddname, ACB_MODE_INPUT, macrfParms, 0, rplParms, maxlrecl, maxbuffer);
     ACBCommon *openedACB = inACB ? (ACBCommon *)(inACB+ACB_COMMON_OFFSET+8) : NULL;
     /* openACB returns its allocated block even when OPEN fails. Check ACBOPEN
-       before caching it or issuing POINT/GET through its interface routine. */
+       before issuing POINT/GET through its interface routine. */
     if (openedACB == NULL || !(openedACB->openFlags & 0x10)) {
       char errorMessage[ERROR_MESSAGE_BUFFER_SIZE];
       if (openedACB != NULL) {
@@ -2450,8 +2395,6 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
                 "Unable to unallocate DD '%8.8s' after failed VSAM OPEN: rc=%d sysRC=%d sysRSN=0x%08X\n",
                 daDDName.name, daRC, daSysRC, daSysRSN);
       }
-      safeFree(dsnUidPair, 44+8+1);
-      safeFree((char*)state, sizeof(StatefulACB));
       respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, errorMessage);
       return;
     }
@@ -2488,40 +2431,7 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
     if (returnCode) {
       zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "point failed with RC = %08x\n", returnCode);
       closeVSAMRead(state, ddname, keyLen);
-      safeFree(dsnUidPair, 44+8+1);
-      safeFree((char*)state, sizeof(StatefulACB));
       respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Could not POINT to the designated search argument.");
-      return;
-    }
-    if (!addStatefulACB(cache, state)) {
-      /* a request for the same dataset and user opened an ACB at the same time and was cached first */
-      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-              "Concurrent VSAM open cleanup: closing ACB=%p DD='%8.8s'\n", inACB, ddname);
-      int closeRC = closeACB(inACB,ACB_MODE_INPUT);
-      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-              "Concurrent VSAM open cleanup: CLOSE returned rc=%d DD='%8.8s'\n", closeRC, ddname);
-      DynallocDDName daDDName;
-      memcpy(daDDName.name, ddname, sizeof(daDDName.name));
-      int daSysRC = 0;
-      int daSysRSN = 0;
-      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-              "Concurrent VSAM open cleanup: unallocating DD='%8.8s'\n", daDDName.name);
-      int daRC = dynallocUnallocDatasetByDDName(&daDDName, DYNALLOC_UNALLOC_FLAG_NONE,
-                                               &daSysRC, &daSysRSN);
-      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-              "Concurrent VSAM open cleanup: unallocation returned DD='%8.8s' rc=%d sysRC=%d sysRSN=0x%08X\n",
-              daDDName.name, daRC, daSysRC, daSysRSN);
-      if (daRC != RC_DYNALLOC_OK) {
-        zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
-                "Unable to unallocate DD '%8.8s' after concurrent VSAM open: rc=%d sysRC=%d sysRSN=0x%08X\n",
-                daDDName.name, daRC, daSysRC, daSysRSN);
-      }
-      if (state->type == VSAM_TYPE_KSDS) {
-        safeFree(state->argPtr.key, keyLen+1);
-      }
-      safeFree(dsnUidPair, 44+8+1);
-      safeFree((char*)state,sizeof(StatefulACB));
-      respondWithError(response, HTTP_STATUS_TOO_MANY_REQUESTS, "Dataset is in use by another request");
       return;
     }
   } /* end Open */
@@ -2545,17 +2455,9 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
   jsonEnd(jPrinter);
   dumpbuffer((char *)state, sizeof(StatefulACB));
 
-  /* The current reader runs to EOF (pagination is not implemented). Keep only
-     that logical position; VSAM resources must not outlive their opening task. */
-  int atEOF = inRPL->status && (inRPL->feedback & 0xFF) == 0x04;
-  int cleanupOK = closeVSAMRead(state, ddname, keyLen);
-  if (closeAfter || !atEOF || !cleanupOK) {
-    removeStatefulACB(cache, state);
-    safeFree(state->dsnUidPair, 44+8+1);
-    safeFree((char*)state,sizeof(StatefulACB));
-  } else {
-    releaseStatefulACB(cache, state);
-  }
+  /* The reader runs to EOF (pagination is not implemented), and VSAM resources must not outlive
+     their opening task, so nothing is kept for a later request. */
+  closeVSAMRead(state, ddname, keyLen);
   finishResponse(response);
 
 #endif /* __ZOWE_OS_ZOS */
