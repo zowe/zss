@@ -2174,6 +2174,10 @@ void respondWithDataset(HttpResponse* response, char* absolutePath, int jsonMode
 #define CSI_VSAMTYPE_VRRDS 0x0001
 #define CSI_VSAMTYPE_CLOER 0x0020 /* Error on last close - stats may be inaccurate */
 
+/* OPEN error 160: set when an empty cluster is opened for input. VSAM uses the same code for ACB operands
+   that are inconsistent with each other or with the catalog. */
+#define ACBERFLG_EMPTY_DATASET 0xA0
+
 #ifdef __ZOWE_OS_ZOS
 /* Called only by the request that opened the ACB: closes it, frees the key buffer and unallocates the DD. */
 static int closeVSAMRead(StatefulACB *state, const char *ddname, int keyLen) {
@@ -2372,7 +2376,9 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
        before issuing POINT/GET through its interface routine. */
     if (openedACB == NULL || !(openedACB->openFlags & 0x10)) {
       char errorMessage[ERROR_MESSAGE_BUFFER_SIZE];
+      int openError = -1;
       if (openedACB != NULL) {
+        openError = (unsigned char)openedACB->erFlags;
         snprintf(errorMessage, sizeof(errorMessage),
                  "VSAM OPEN failed for DD '%8.8s': ACBERFLG=0x%02X",
                  ddname, (unsigned char)openedACB->erFlags);
@@ -2394,6 +2400,20 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
         zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
                 "Unable to unallocate DD '%8.8s' after failed VSAM OPEN: rc=%d sysRC=%d sysRSN=0x%08X\n",
                 daDDName.name, daRC, daSysRC, daSysRSN);
+      }
+      if (openError == ACBERFLG_EMPTY_DATASET) {
+        /* VSAM does not open for input a cluster that has never been loaded. There is nothing to read,
+           which is not an error for the caller. */
+        jsonPrinter *emptyPrinter = respondWithJsonPrinter(response);
+        setResponseStatus(response, 200, "OK");
+        setDefaultJSONRESTHeaders(response);
+        writeHeader(response);
+        jsonStart(emptyPrinter);
+        jsonStartArray(emptyPrinter, "records");
+        jsonEndArray(emptyPrinter);
+        jsonEnd(emptyPrinter);
+        finishResponse(response);
+        return;
       }
       respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, errorMessage);
       return;
