@@ -2190,7 +2190,13 @@ void respondWithDataset(HttpResponse* response, char* absolutePath, int jsonMode
 #define ACBERFLG_EMPTY_DATASET 0xA0
 
 #ifdef __ZOWE_OS_ZOS
-/* Called only by the request that opened the ACB: closes it, frees the key buffer and unallocates the DD. */
+/* The search argument is passed to VSAM as a 31-bit address (RPL ARG is 4 bytes, and the POINT/GET interface
+   runs in AMODE 31), so it must live below 2 GB. The stack and the regular heap are not guaranteed to. */
+static int vsamArgBufferSize(int keyLen) {
+  return (keyLen + 1 > 8) ? keyLen + 1 : 8;
+}
+
+/* Called only by the request that opened the ACB: closes it, frees the argument buffer and unallocates the DD. */
 static int closeVSAMRead(StatefulACB *state, const char *ddname, int keyLen) {
   zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
           "VSAM read cleanup: closing ACB=%p DD='%8.8s'\n", state->acb, ddname);
@@ -2198,8 +2204,8 @@ static int closeVSAMRead(StatefulACB *state, const char *ddname, int keyLen) {
   state->acb = NULL;
   zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
           "VSAM read cleanup: CLOSE returned rc=%d DD='%8.8s'\n", closeRC, ddname);
-  if (state->type == VSAM_TYPE_KSDS) {
-    safeFree(state->argPtr.key, keyLen+1);
+  if (state->argPtr.key != NULL) {
+    safeFree31(state->argPtr.key, vsamArgBufferSize(keyLen));
     state->argPtr.key = NULL;
   }
   DynallocDDName daDDName;
@@ -2435,27 +2441,31 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSA
             (unsigned char)openedACB->erFlags, openedACB->interRoutPoint);
     /* TODO: if the user submits a start key parm, enter it in the point function calls below */
     state->acb = inACB;
+    /* One 31-bit buffer serves as the search argument for every dataset type. */
+    int argBufferSize = vsamArgBufferSize(keyLen);
+    state->argPtr.key = (char *)safeMalloc31(argBufferSize, "VSAM Search Argument Buffer");
+    if (state->argPtr.key == NULL) {
+      closeVSAMRead(state, ddname, keyLen);
+      respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Unable to allocate VSAM search argument");
+      return;
+    }
+    memset(state->argPtr.key, 0, argBufferSize);
+    argPtr = state->argPtr.key;
     switch (state->type) {
       case VSAM_TYPE_KSDS:
-        state->argPtr.key = (char *)safeMalloc(keyLen+1, "Stateful ACB Key Buffer");
-        memset(state->argPtr.key, 0, keyLen+1);
-        argPtr = state->argPtr.key;
         /* returnCode = pointByKey(inACB, (char *)argPtr, keyLen); TODO: add only when the user provides a known key */
         break;
       case VSAM_TYPE_ESDS:
-        state->argPtr.rba = 0;
-        argPtr = &(state->argPtr.rba);
-        returnCode = pointByRBA(inACB, argPtr);
+        *(int *)argPtr = 0;
+        returnCode = pointByRBA(inACB, (int *)argPtr);
         break;
       case VSAM_TYPE_LDS:
-        state->argPtr.ci = 0;
-        argPtr = &(state->argPtr.ci);
-        returnCode = pointByCI(inACB, argPtr);
+        *(int *)argPtr = 0;
+        returnCode = pointByCI(inACB, (int *)argPtr);
         break;
       case VSAM_TYPE_RRDS:
-        state->argPtr.record = 1;
-        argPtr = &(state->argPtr.record);
-        returnCode = pointByRecord(inACB, argPtr);
+        *(int *)argPtr = 1;
+        returnCode = pointByRecord(inACB, (int *)argPtr);
         break;
     }
 
