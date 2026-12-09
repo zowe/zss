@@ -4,6 +4,9 @@ All notable changes to the ZSS package will be documented in this file.
 
 ## `3.7.0`
 - Bugfix: Prevent stack buffer overflows when reporting dataset allocation or deallocation failures during dataset operations. [(#904)](https://github.com/zowe/zss/pull/904)
+- Bugfix: `/saf/verify` SAF verification failures now log only return and reason codes at INFO. Full SAF IDT tokens are logged only at DEBUG2; enabling this level exposes sensitive token data in logs. ([#920](https://github.com/zowe/zss/pull/920))
+- Bugfix: minor update of "ECHO" sample plugin [(#902)](https://github.com/zowe/zss/issues/902)
+- Bugfix: Prevent a stack buffer overflow when copying PDS members with long dataset names; validate name lengths and bound member path formatting.
 
 ## `3.6.0`
 - Enhancement: ZSS is built with the same QuickJS engine as configmgr, from `zowe/quickjs-portable` `staging` (the 2024-01-13 port), instead of the 2021-03-27 engine from `joenemo/quickjs-portable`; `build_zss.sh` and `build_zss64.sh` add the `libbf` big-number sources that engine needs.
