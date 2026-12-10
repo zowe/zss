@@ -189,12 +189,65 @@ static int servePluginDefinitions(HttpService *service, HttpResponse *response){
   return 0;
 }
 
+/* The URL segments after the plugin prefix are appended to a directory path,
+   so a ".." segment would let a request leave that directory. */
+static bool hasParentDirectorySegment(StringList *parsedFile, int skipCount) {
+  if (!parsedFile) {
+    return false;
+  }
+  int position = 0;
+  for (StringListElt *elt = firstStringListElt(parsedFile); elt; elt = elt->next) {
+    if (position >= skipCount && elt->string && !strcmp(elt->string, "..")) {
+      return true;
+    }
+    position++;
+  }
+  return false;
+}
+
+/* Decide whether the requested file may be served from the plugin directory.
+   A path without ".." segments can still leave the directory through a
+   symbolic link, so the resolved locations are compared. A file that does not
+   exist is let through, the file service reports it as missing. A file that
+   resolves outside the directory, or whose location cannot be verified, is
+   refused. */
+static bool isSafeToServe(const char *directory, const char *file) {
+  char realDirectory[COMMON_PATH_MAX] = {0};
+  char realFile[COMMON_PATH_MAX] = {0};
+
+  if (!realpath(file, realFile)) {
+    /* There is nothing to read, the file service reports the missing file.
+       Any other failure means the location could not be verified. */
+    return errno == ENOENT || errno == ENOTDIR;
+  }
+  if (!realpath(directory, realDirectory)) {
+    return false;
+  }
+
+  size_t directoryLength = strlen(realDirectory);
+  if (directoryLength > 0 && realDirectory[directoryLength - 1] == '/') {
+    directoryLength--; /* only the root directory ends with a slash */
+  }
+  if (strncmp(realFile, realDirectory, directoryLength)) {
+    return false;
+  }
+  return realFile[directoryLength] == '/' || realFile[directoryLength] == '\0';
+}
+
 static int serveWebContent(HttpService *service, HttpResponse *response){
   zowelog(NULL, LOG_COMP_ID_MVD_SERVER, ZOWE_LOG_DEBUG2, "begin %s\n", __FUNCTION__);
   char *targetDirectory = (char*) service->userPointer;
   HttpRequest *request = response->request;
+  if (hasParentDirectorySegment(request->parsedFile, 4)) {
+    respondWithError(response, HTTP_STATUS_BAD_REQUEST, "Invalid path");
+    return 0;
+  }
   char *fileFrag = stringListPrint(request->parsedFile, 4 /* skip PRODUCT/plugins/baseURI/web */, 1000, "/", 0);
   char *filename = stringConcatenate(response->slh, targetDirectory, fileFrag);
+  if (!isSafeToServe(targetDirectory, filename)) {
+    respondWithError(response, HTTP_STATUS_FORBIDDEN, "Invalid path");
+    return 0;
+  }
   respondWithUnixFileContentsWithAutocvtMode(NULL, response, filename, FALSE, 0);
   zowelog(NULL, LOG_COMP_ID_MVD_SERVER, ZOWE_LOG_DEBUG2, "end %s\n", __FUNCTION__);
   return 0;
@@ -204,8 +257,16 @@ static int serveLibraryContent(HttpService *service, HttpResponse *response){
   zowelog(NULL, LOG_COMP_ID_MVD_SERVER, ZOWE_LOG_DEBUG2, "begin %s\n", __FUNCTION__);
   char *targetDirectory = (char*) service->userPointer;
   HttpRequest *request = response->request;
+  if (hasParentDirectorySegment(request->parsedFile, 3)) {
+    respondWithError(response, HTTP_STATUS_BAD_REQUEST, "Invalid path");
+    return 0;
+  }
   char *fileFrag = stringListPrint(request->parsedFile, 3 /* skip lib/identifier/libraryVersion */, 1000, "/", 0);
   char *filename = stringConcatenate(response->slh, targetDirectory, fileFrag);
+  if (!isSafeToServe(targetDirectory, filename)) {
+    respondWithError(response, HTTP_STATUS_FORBIDDEN, "Invalid path");
+    return 0;
+  }
   respondWithUnixFileContentsWithAutocvtMode(NULL, response, filename, FALSE, 0);
   zowelog(NULL, LOG_COMP_ID_MVD_SERVER, ZOWE_LOG_DEBUG2, "end %s\n", __FUNCTION__);
   return 0;
