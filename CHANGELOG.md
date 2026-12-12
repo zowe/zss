@@ -3,6 +3,7 @@
 All notable changes to the ZSS package will be documented in this file.
 
 ## `3.7.0`
+- Bugfix: Dataset copy requests now return HTTP 400 when required source metadata is missing. [(#909)](https://github.com/zowe/zss/issues/909)
 - Bugfix: `/saf/verify` SAF verification failures now log only return and reason codes at INFO. Full SAF IDT tokens are logged only at DEBUG2; enabling this level exposes sensitive token data in logs. ([#920](https://github.com/zowe/zss/pull/920))
 - Bugfix: minor update of "ECHO" sample plugin [(#902)](https://github.com/zowe/zss/issues/902)
 - Bugfix: Prevent a stack buffer overflow when copying PDS members with long dataset names; validate name lengths and bound member path formatting.
