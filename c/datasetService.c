@@ -48,11 +48,6 @@ static int serveDatasetMetadata(HttpService *service, HttpResponse *response) {
   zowelog(NULL, LOG_COMP_ID_MVD_SERVER, ZOWE_LOG_DEBUG2, "begin %s\n", __FUNCTION__);
   HttpRequest *request = response->request;
   if (!strcmp(request->method, methodGET)) {
-    if (service->userPointer == NULL){
-      MetadataQueryCache *userData = (MetadataQueryCache*)safeMalloc(sizeof(MetadataQueryCache),"Pointer to metadata cache");
-      service->userPointer = userData;
-    }
-
     char *l1 = stringListPrint(request->parsedFile, 1, 1, "/", 0); //expect name or hlq
     zowelog(NULL, LOG_COMP_ID_MVD_SERVER, ZOWE_LOG_DEBUG, "L1=%s\n", l1);
     if (!strcmp(l1, "name")){
@@ -183,13 +178,13 @@ static int serveVSAMDatasetContents(HttpService *service, HttpResponse *response
     char *filename = stringListPrint(request->parsedFile, 1, 1, "/", 0);
     zowelog(NULL, LOG_COMP_ID_MVD_SERVER, ZOWE_LOG_DEBUG, "Serving: %s\n", filename);
     fflush(stdout);
-    respondWithVSAMDataset(response, filename, cache->acbTable, TRUE);
+    respondWithVSAMDataset(response, filename, cache, TRUE);
   }
   else if (!strcmp(request->method, methodPOST)){
     char *filename = stringListPrint(request->parsedFile, 1, 1, "/", 0);
     zowelog(NULL, LOG_COMP_ID_MVD_SERVER, ZOWE_LOG_DEBUG, "Updating if exists: %s\n", filename);
     fflush(stdout);
-    updateVSAMDataset(response, filename, cache->acbTable, TRUE);
+    updateVSAMDataset(response, filename, cache, TRUE);
   }
   else if (!strcmp(request->method, methodDELETE)) {
     char *l1 = stringListPrint(request->parsedFile, 1, 1, "/", 0);
@@ -255,9 +250,11 @@ void installVSAMDatasetContentsService(HttpServer *server) {
   httpService->doImpersonation = TRUE;
   httpService->serviceFunction = serveVSAMDatasetContents;
   /* TODO: add VSAM params */
+  /* closeAfter no longer has an effect, and is kept so that requests which send it are still accepted */
   httpService->paramSpecList = makeStringParamSpec("closeAfter",SERVICE_ARG_OPTIONAL, NULL);
   serveVSAMCache *cache = (serveVSAMCache *) safeMalloc(sizeof(serveVSAMCache), "Pointer to VSAM Cache");
   cache->acbTable = htCreate(0x2000,stringHash,stringCompare,NULL,NULL);
+  pthread_mutex_init(&cache->lock, NULL);
   httpService->userPointer = cache;
   registerHttpService(server, httpService);
 }
@@ -272,6 +269,9 @@ void installDatasetMetadataService(HttpServer *server) {
   httpService->runInSubtask = TRUE;
   httpService->doImpersonation = TRUE;
   httpService->serviceFunction = serveDatasetMetadata;
+  MetadataQueryCache *cache = (MetadataQueryCache*)safeMalloc(sizeof(MetadataQueryCache),"Pointer to metadata cache");
+  pthread_mutex_init(&cache->lock, NULL);
+  httpService->userPointer = cache;
   httpService->paramSpecList =
     makeStringParamSpec("addQualifiers", SERVICE_ARG_OPTIONAL,
       makeStringParamSpec("types", SERVICE_ARG_OPTIONAL,
