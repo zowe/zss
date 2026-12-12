@@ -3,6 +3,7 @@
 All notable changes to the ZSS package will be documented in this file.
 
 ## `3.7.0`
+- Bugfix: Prevent stack buffer overflows when reporting dataset allocation or deallocation failures during dataset operations. [(#904)](https://github.com/zowe/zss/pull/904)
 - Bugfix: `/saf/verify` SAF verification failures now log only return and reason codes at INFO. Full SAF IDT tokens are logged only at DEBUG2; enabling this level exposes sensitive token data in logs. ([#920](https://github.com/zowe/zss/pull/920))
 - Bugfix: minor update of "ECHO" sample plugin [(#902)](https://github.com/zowe/zss/issues/902)
 - Bugfix: Prevent a stack buffer overflow when copying PDS members with long dataset names; validate name lengths and bound member path formatting.
