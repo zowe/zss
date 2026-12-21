@@ -1425,8 +1425,42 @@ static void updateDatasetWithJSON(HttpResponse *response, JsonObject *json, char
 #endif /* __ZOWE_OS_ZOS */
 
 #ifdef __ZOWE_OS_ZOS
+/*
+  The table of ACBs is shared by every request to the VSAM dataset service, and each request runs in its
+  own subtask. The lock protects the hashtable and the inUse flag of its entries, and is never held while using
+  an ACB or writing a response. An ACB, its RPL and its search argument are a cursor that must not be shared, so
+  an entry is used by one request at a time: a request that finds the entry it needs in use is refused.
+  Reads do not use the table: OPEN and CLOSE must run in the same request task, so each read opens, reads and
+  closes an ACB of its own and leaves nothing behind. Only the unfinished update path looks an entry up, and
+  nothing adds one yet.
+ */
+
+/* Returns the entry for the key claimed for the caller, or NULL if there is none or it is in use.
+   *isBusy tells those two apart. */
+static StatefulACB *claimStatefulACB(serveVSAMCache *cache, char *dsnUidPair, int *isBusy) {
+  *isBusy = FALSE;
+  pthread_mutex_lock(&cache->lock);
+  StatefulACB *state = (StatefulACB *)htGet(cache->acbTable, dsnUidPair);
+  if (state != NULL) {
+    if (state->inUse) {
+      state = NULL;
+      *isBusy = TRUE;
+    } else {
+      state->inUse = TRUE;
+    }
+  }
+  pthread_mutex_unlock(&cache->lock);
+  return state;
+}
+
+static void releaseStatefulACB(serveVSAMCache *cache, StatefulACB *state) {
+  pthread_mutex_lock(&cache->lock);
+  state->inUse = FALSE;
+  pthread_mutex_unlock(&cache->lock);
+}
+
 /* TODO: this has not yet been tested with real, live JSON */
-static void updateVSAMDatasetWithJSON(HttpResponse *response, JsonObject *json, char *dsn, hashtable *acbTable) {
+static void updateVSAMDatasetWithJSON(HttpResponse *response, JsonObject *json, char *dsn, serveVSAMCache *cache) {
   JsonArray *recordArray = jsonObjectGetArray(json,"records");
   int recordCount = jsonArrayGetCount(recordArray);
   char *username = response->request->username;
@@ -1440,14 +1474,25 @@ static void updateVSAMDatasetWithJSON(HttpResponse *response, JsonObject *json, 
   }*/
   char dsnUidPair[44+8+1];
   memset(dsnUidPair, ' ', 44+8);
+  dsnUidPair[44+8] = '\0'; /* the hashtable treats the key as a string */
   memcpy(dsnUidPair, dsn, 44);
   memcpy(dsnUidPair+44, username, 8);
-  StatefulACB *state = (StatefulACB *)htGet(acbTable, dsnUidPair);
+  int isBusy = FALSE;
+  StatefulACB *state = claimStatefulACB(cache, dsnUidPair, &isBusy);
+  if (isBusy) {
+    respondWithError(response, HTTP_STATUS_TOO_MANY_REQUESTS, "Dataset is in use by another request");
+    return;
+  }
   char *outACB = state ? state->acb : NULL;
   zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "htGet on \"%s\" returned 0x%0x\n", dsnUidPair, outACB);
 
   if (outACB == NULL) { /* TODO: openACB for output */
     /* TODO: open CSI to find relevant fields if ACB needs to be opened. */
+    if (state != NULL) {
+      releaseStatefulACB(cache, state);
+    }
+    respondWithError(response, HTTP_STATUS_BAD_REQUEST, "Dataset is not open for update");
+    return;
   }
   RPLCommon *rpl = (RPLCommon *)(outACB+RPL_COMMON_OFFSET+8);
   maxRecordLength = rpl->bufLen;
@@ -1464,6 +1509,7 @@ static void updateVSAMDatasetWithJSON(HttpResponse *response, JsonObject *json, 
         zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "Invalid record for dataset, recordLength=%d but max for dataset is %d\n",recordLength,maxRecordLength);
         char errorMessage[ERROR_MESSAGE_BUFFER_SIZE];
         snprintf(errorMessage, sizeof(errorMessage), "Record #%d with contents \"%s\" is longer than the max record length of %d", i+1, jsonString, maxRecordLength);
+        releaseStatefulACB(cache, state);
         respondWithError(response, HTTP_STATUS_BAD_REQUEST,errorMessage);
         return;
       }
@@ -1471,6 +1517,7 @@ static void updateVSAMDatasetWithJSON(HttpResponse *response, JsonObject *json, 
       zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "Incorrectly formatted array!\n");
       char errorMessage[ERROR_MESSAGE_BUFFER_SIZE];
       snprintf(errorMessage, sizeof(errorMessage), "Array position %d is not a string, but must be for record updating",i);
+      releaseStatefulACB(cache, state);
       respondWithError(response, HTTP_STATUS_BAD_REQUEST,errorMessage);
       return;
     }
@@ -1506,6 +1553,7 @@ static void updateVSAMDatasetWithJSON(HttpResponse *response, JsonObject *json, 
   }
   /*success!*/
   safeFree(tempRecord, maxRecordLength);
+  releaseStatefulACB(cache, state);
 
   char successMessage[ERROR_MESSAGE_BUFFER_SIZE];
   snprintf(successMessage, sizeof(successMessage), "Updated dataset %s with %d records",dsn,recordsWritten); /* TODO: Note last key */
@@ -1974,7 +2022,7 @@ void deleteVSAMDataset(HttpResponse* response, char* absolutePath) {
 }
 
 
-void updateVSAMDataset(HttpResponse* response, char* absolutePath, hashtable *acbTable, int jsonMode) {
+void updateVSAMDataset(HttpResponse* response, char* absolutePath, serveVSAMCache *cache, int jsonMode) {
 #ifdef __ZOWE_OS_ZOS
   if (jsonMode != TRUE) {
     respondWithError(response, HTTP_STATUS_BAD_REQUEST,"Cannot update file without JSON formatted record request");
@@ -2015,7 +2063,7 @@ void updateVSAMDataset(HttpResponse* response, char* absolutePath, hashtable *ac
                                              errorBuffer, sizeof(errorBuffer));
     if (json) {
       if (jsonIsObject(json)){
-        updateVSAMDatasetWithJSON(response, jsonAsObject(json), absolutePath, acbTable);
+        updateVSAMDatasetWithJSON(response, jsonAsObject(json), absolutePath, cache);
       } else{
         zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "*** INTERNAL ERROR *** message is JSON, but not an object\n");
       }
@@ -2137,15 +2185,46 @@ void respondWithDataset(HttpResponse* response, char* absolutePath, int jsonMode
 #define CSI_VSAMTYPE_VRRDS 0x0001
 #define CSI_VSAMTYPE_CLOER 0x0020 /* Error on last close - stats may be inaccurate */
 
+/* OPEN error 160: set when an empty cluster is opened for input. VSAM uses the same code for ACB operands
+   that are inconsistent with each other or with the catalog. */
+#define ACBERFLG_EMPTY_DATASET 0xA0
+
+#ifdef __ZOWE_OS_ZOS
+/* The search argument is passed to VSAM as a 31-bit address (RPL ARG is 4 bytes, and the POINT/GET interface
+   runs in AMODE 31), so it must live below 2 GB. The stack and the regular heap are not guaranteed to. */
+static int vsamArgBufferSize(int keyLen) {
+  return (keyLen + 1 > 8) ? keyLen + 1 : 8;
+}
+
+/* Called only by the request that opened the ACB: closes it, frees the argument buffer and unallocates the DD. */
+static int closeVSAMRead(StatefulACB *state, const char *ddname, int keyLen) {
+  zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+          "VSAM read cleanup: closing ACB=%p DD='%8.8s'\n", state->acb, ddname);
+  int closeRC = closeACB(state->acb, ACB_MODE_INPUT);
+  state->acb = NULL;
+  zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+          "VSAM read cleanup: CLOSE returned rc=%d DD='%8.8s'\n", closeRC, ddname);
+  if (state->argPtr.key != NULL) {
+    safeFree31(state->argPtr.key, vsamArgBufferSize(keyLen));
+    state->argPtr.key = NULL;
+  }
+  DynallocDDName daDDName;
+  memcpy(daDDName.name, ddname, sizeof(daDDName.name));
+  int daSysRC = 0, daSysRSN = 0;
+  int daRC = dynallocUnallocDatasetByDDName(&daDDName, DYNALLOC_UNALLOC_FLAG_NONE,
+                                          &daSysRC, &daSysRSN);
+  zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+          "VSAM read cleanup: unallocation returned DD='%8.8s' rc=%d sysRC=%d sysRSN=0x%08X\n",
+          daDDName.name, daRC, daSysRC, daSysRSN);
+  return closeRC == 0 && daRC == RC_DYNALLOC_OK;
+}
+#endif
+
 /* In development - this is hardcoded for now */
-void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, hashtable *acbTable, int jsonMode) {
+void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, serveVSAMCache *cache, int jsonMode) {
 #ifdef __ZOWE_OS_ZOS
   zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "begin %s\n", __FUNCTION__);
-  HttpRequest *request = response->request;
-
-  HttpRequestParam *closeParam = getCheckedParam(request,"closeAfter");
-  char *closeArg = (closeParam ? closeParam->stringValue : NULL);
-  int closeAfter = (closeArg != NULL && !strcmp(closeArg,"true"));
+  /* The closeAfter parameter is still accepted, but has no effect: every read closes its ACB. */
 
   int returnCode;
   int reasonCode;
@@ -2160,7 +2239,6 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, hashtabl
     respondWithError(response, HTTP_STATUS_BAD_REQUEST, "Dataset Name must be 44 bytes of less");
     return;
   }
-  char *username = response->request->username;
 
   int          maxRecords = 0;
   int          maxBytes = 0;
@@ -2199,9 +2277,18 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, hashtabl
       }
       freeEntryDataSet(entrySet);
 
-      EntryDataSet *entrySet = returnEntries(dsnData, clusterTypesAllowed, clusterTypesCount, 0, defaultVSAMCSIFields, defaultVSAMCSIFieldCount, NULL, NULL, returnParms);
+      /* Replace the owned result so the final cleanup frees the DATA lookup,
+         not the cluster result that was just freed. */
+      entrySet = returnEntries(dsnData, clusterTypesAllowed, clusterTypesCount, 0, defaultVSAMCSIFields, defaultVSAMCSIFieldCount, NULL, NULL, returnParms);
+      if (entrySet->length == 0) {
+        freeEntryDataSet(entrySet);
+        safeFree31((char*)returnParms,sizeof(csi_parmblock));
+        respondWithError(response, HTTP_STATUS_BAD_REQUEST,"Not Found in Catalog");
+        return;
+      }
       entry = entrySet->entries[0];
-    } else if (entry->type != 'D') {
+    }
+    if (entry->type != 'D') {
       freeEntryDataSet(entrySet);
       safeFree31((char*)returnParms,sizeof(csi_parmblock));
       respondWithError(response, HTTP_STATUS_BAD_REQUEST,"Not Found in Catalog");
@@ -2249,41 +2336,22 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, hashtabl
   freeEntryDataSet(entrySet);
   safeFree31((char*)returnParms,sizeof(csi_parmblock));
 
-  char *dsnUidPair = safeMalloc(44+8+1, "DSN,UID Pair Entry");  /* TODO: plug this leak for each time it is htPut below. */
-  memset(dsnUidPair, ' ', 44+8);                                /* TODO:  we will want to free it when the ACB closes.   */
-  memcpy(dsnUidPair, dsnData, 44);
-  memcpy(dsnUidPair+44, username, 8);
-  StatefulACB *state = (StatefulACB *)htGet(acbTable, dsnUidPair);
-  char *inACB = state ? state->acb : NULL;
-  int searchArg = 0;
-  void *argPtr = NULL;
+  /* The ACB, its RPL and its search argument belong to this request alone and are released before it
+     returns. Nothing is put in the shared table, so requests for the same dataset do not refuse each other,
+     every read starts from the beginning, and a request that fails leaves no entry behind. */
+  StatefulACB readState;
+  memset(&readState, 0, sizeof(readState));
+  StatefulACB *state = &readState;
 
-  if (inACB) { /* an ACB exists */
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "ACB found at 0x%0x\n", inACB);
-    /* TODO: if opened for output, close and reopen for input by preserving existing macrf, rpl, maxrecl parms. Reset arg. */
-    /* TODO: if the user submits a start key parm, this is where it should be entered */
-    switch (state->type) {
-      case VSAM_TYPE_KSDS:
-        argPtr = state->argPtr.key;
-        break;
-      case VSAM_TYPE_ESDS:
-        argPtr = &(state->argPtr.rba);
-        break;
-      case VSAM_TYPE_LDS:
-        argPtr = &(state->argPtr.ci);
-        break;
-      case VSAM_TYPE_RRDS:
-        argPtr = &(state->argPtr.record);
-        break;
-    }
-    safeFree(dsnUidPair, 44+8+1);
-  } else { /* need to open an ACB */
+  char *inACB = NULL;
+  void *argPtr = NULL;
+  char ddname[9] = "MVD00000";
+  { /* need to open an ACB */
     zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "about to dynalloc a DD to %s\n", dsn);
     DynallocInputParms inputParms;
     memcpy(inputParms.dsName, dsn, DATASET_NAME_LEN);
     memcpy(inputParms.ddName, "MVD00000", DD_NAME_LEN);
     inputParms.disposition = DISP_SHARE;
-    char ddname[9] = "MVD00000";
     returnCode = dynallocDataset(&inputParms, &reasonCode);
 
     int ddNumber = 1;
@@ -2301,7 +2369,6 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, hashtabl
 
     int macrfParms = 0;
     maxbuffer = maxlrecl;
-    state = (StatefulACB *)safeMalloc(sizeof(StatefulACB), "Stateful ACB Entry");
     if (vsamType & CSI_VSAMTYPE_KSDS) {
       macrfParms = ACB_MACRF_KEY | ACB_MACRF_SEQ | ACB_MACRF_IN;
       rplParms = RPL_OPTCD_KEY | RPL_OPTCD_SEQ;
@@ -2321,46 +2388,93 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, hashtabl
       state->type = VSAM_TYPE_ESDS;
     }
     inACB = openACB(ddname, ACB_MODE_INPUT, macrfParms, 0, rplParms, maxlrecl, maxbuffer);
-    if (!inACB) {
-      /* Failed to open ACB! */
-      /* TODO: free the few things that we created above that will leak */
-      respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR,"ACB Not Opened");
+    ACBCommon *openedACB = inACB ? (ACBCommon *)(inACB+ACB_COMMON_OFFSET+8) : NULL;
+    /* openACB returns its allocated block even when OPEN fails. Check ACBOPEN
+       before issuing POINT/GET through its interface routine. */
+    if (openedACB == NULL || !(openedACB->openFlags & 0x10)) {
+      char errorMessage[ERROR_MESSAGE_BUFFER_SIZE];
+      int openError = -1;
+      if (openedACB != NULL) {
+        openError = (unsigned char)openedACB->erFlags;
+        snprintf(errorMessage, sizeof(errorMessage),
+                 "VSAM OPEN failed for DD '%8.8s': ACBERFLG=0x%02X",
+                 ddname, (unsigned char)openedACB->erFlags);
+        /* OPEN did not establish a connection, so free the allocation without CLOSE. */
+        RPLCommon *unopenedRPL = (RPLCommon *)(inACB+RPL_COMMON_OFFSET+8);
+        int acbSize = openedACB->acbLen + unopenedRPL->rplLen + 8;
+        safeFree31(inACB, acbSize);
+      } else {
+        snprintf(errorMessage, sizeof(errorMessage), "ACB Not Opened");
+      }
+      zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "%s\n", errorMessage);
+      DynallocDDName daDDName;
+      memcpy(daDDName.name, ddname, sizeof(daDDName.name));
+      int daSysRC = 0;
+      int daSysRSN = 0;
+      int daRC = dynallocUnallocDatasetByDDName(&daDDName, DYNALLOC_UNALLOC_FLAG_NONE,
+                                               &daSysRC, &daSysRSN);
+      if (daRC != RC_DYNALLOC_OK) {
+        zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+                "Unable to unallocate DD '%8.8s' after failed VSAM OPEN: rc=%d sysRC=%d sysRSN=0x%08X\n",
+                daDDName.name, daRC, daSysRC, daSysRSN);
+      }
+      if (openError == ACBERFLG_EMPTY_DATASET) {
+        /* VSAM does not open for input a cluster that has never been loaded. There is nothing to read,
+           which is not an error for the caller. */
+        jsonPrinter *emptyPrinter = respondWithJsonPrinter(response);
+        setResponseStatus(response, 200, "OK");
+        setDefaultJSONRESTHeaders(response);
+        writeHeader(response);
+        jsonStart(emptyPrinter);
+        jsonStartArray(emptyPrinter, "records");
+        jsonEndArray(emptyPrinter);
+        jsonEnd(emptyPrinter);
+        finishResponse(response);
+        return;
+      }
+      respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, errorMessage);
       return;
     }
-    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "ACB for %s opened at %08x\n", ddname, inACB);
+    zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG,
+            "VSAM OPEN returned: DD='%8.8s' ACB=%p openFlags=0x%02X erFlags=0x%02X interface=0x%08X\n",
+            ddname, inACB, (unsigned char)openedACB->openFlags,
+            (unsigned char)openedACB->erFlags, openedACB->interRoutPoint);
     /* TODO: if the user submits a start key parm, enter it in the point function calls below */
     state->acb = inACB;
+    /* One 31-bit buffer serves as the search argument for every dataset type. */
+    int argBufferSize = vsamArgBufferSize(keyLen);
+    state->argPtr.key = (char *)safeMalloc31(argBufferSize, "VSAM Search Argument Buffer");
+    if (state->argPtr.key == NULL) {
+      closeVSAMRead(state, ddname, keyLen);
+      respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Unable to allocate VSAM search argument");
+      return;
+    }
+    memset(state->argPtr.key, 0, argBufferSize);
+    argPtr = state->argPtr.key;
     switch (state->type) {
       case VSAM_TYPE_KSDS:
-        state->argPtr.key = (char *)safeMalloc(keyLen+1, "Stateful ACB Key Buffer");
-        memset(state->argPtr.key, 0, keyLen+1);
-        argPtr = state->argPtr.key;
         /* returnCode = pointByKey(inACB, (char *)argPtr, keyLen); TODO: add only when the user provides a known key */
         break;
       case VSAM_TYPE_ESDS:
-        state->argPtr.rba = 0;
-        argPtr = &(state->argPtr.rba);
-        returnCode = pointByRBA(inACB, argPtr);
+        *(int *)argPtr = 0;
+        returnCode = pointByRBA(inACB, (int *)argPtr);
         break;
       case VSAM_TYPE_LDS:
-        state->argPtr.ci = 0;
-        argPtr = &(state->argPtr.ci);
-        returnCode = pointByCI(inACB, argPtr);
+        *(int *)argPtr = 0;
+        returnCode = pointByCI(inACB, (int *)argPtr);
         break;
       case VSAM_TYPE_RRDS:
-        state->argPtr.record = 1;
-        argPtr = &(state->argPtr.record);
-        returnCode = pointByRecord(inACB, argPtr);
+        *(int *)argPtr = 1;
+        returnCode = pointByRecord(inACB, (int *)argPtr);
         break;
     }
 
     if (returnCode) {
       zowelog(NULL, LOG_COMP_RESTDATASET, ZOWE_LOG_DEBUG, "point failed with RC = %08x\n", returnCode);
-      /* TODO: free the few things that we created above that will otherwise leak */
+      closeVSAMRead(state, ddname, keyLen);
       respondWithError(response, HTTP_STATUS_INTERNAL_SERVER_ERROR, "Could not POINT to the designated search argument.");
       return;
     }
-    htPut(acbTable, dsnUidPair, state);
   } /* end Open */
 
   RPLCommon *inRPL = (RPLCommon *) (inACB+RPL_COMMON_OFFSET+8);
@@ -2382,13 +2496,10 @@ void respondWithVSAMDataset(HttpResponse* response, char* absolutePath, hashtabl
   jsonEnd(jPrinter);
   dumpbuffer((char *)state, sizeof(StatefulACB));
 
+  /* The reader runs to EOF (pagination is not implemented), and VSAM resources must not outlive
+     their opening task, so nothing is kept for a later request. */
+  closeVSAMRead(state, ddname, keyLen);
   finishResponse(response);
-  if (closeAfter == TRUE){
-    closeACB(inACB,ACB_MODE_INPUT);
-    htRemove(acbTable,dsnUidPair);
-    safeFree(dsnUidPair, 44+8+1);
-    safeFree((char*)state,sizeof(StatefulACB));
-  } 
 
 #endif /* __ZOWE_OS_ZOS */
 }
@@ -3296,7 +3407,87 @@ void respondWithDatasetMetadata(HttpResponse *response) {
 #endif /* __ZOWE_OS_ZOS */
 }
 
-static const char hlqFirstChar[29] = {'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z','$','@','#'};
+#define HLQ_FIRST_CHAR_COUNT 29
+static const char hlqFirstChar[HLQ_FIRST_CHAR_COUNT] = {'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z','$','@','#'};
+
+#ifdef __ZOWE_OS_ZOS
+/*
+  The HLQ cache is shared by every request to /datasetMetadata/hlq, and each request runs in its own subtask.
+  A snapshot is never modified once it is published. Each request holds a reference to the snapshot it is
+  reading, so a refresh can replace the cached one without freeing what another request is still using.
+  The lock is only held to move pointers and reference counts, never across a CSI query or while writing a response.
+ */
+
+static void freeHLQSnapshot(HLQCacheSnapshot *snapshot) {
+  EntryDataSet *hlqSet = snapshot->hlqSet;
+  if (hlqSet != NULL) {
+    if (hlqSet->entries != NULL) {
+      for (int i = 0; i < hlqSet->length; i++){
+        EntryData *entry = hlqSet->entries[i];
+        if (entry) {
+          int fieldDataLength = entry->data.fieldInfoHeader.totalLength;
+          int entrySize = sizeof(EntryData)+fieldDataLength-4; /* -4 for the fact that the length is 4 from end of EntryData */
+          safeFree((char*)entry,entrySize);
+        }
+      }
+      safeFree((char*)hlqSet->entries,sizeof(EntryData*)*(hlqSet->length));
+    }
+    safeFree((char*)hlqSet,sizeof(EntryDataSet));
+  }
+  if (snapshot->parmblocks != NULL) {
+    /* there is one parmblock per HLQ first character, not one per entry */
+    for (int i = 0; i < HLQ_FIRST_CHAR_COUNT; i++){
+      if (snapshot->parmblocks[i] != NULL) {
+        safeFree31((char*)snapshot->parmblocks[i],sizeof(csi_parmblock));
+      }
+    }
+    safeFree31((char*)snapshot->parmblocks,HLQ_FIRST_CHAR_COUNT*sizeof(csi_parmblock* __ptr32));
+  }
+  safeFree((char*)snapshot,sizeof(HLQCacheSnapshot));
+}
+
+static void releaseHLQSnapshot(MetadataQueryCache *metadataQueryCache, HLQCacheSnapshot *snapshot) {
+  pthread_mutex_lock(&metadataQueryCache->lock);
+  int remainingReferences = --snapshot->refCount;
+  pthread_mutex_unlock(&metadataQueryCache->lock);
+  if (remainingReferences == 0) {
+    freeHLQSnapshot(snapshot);
+  }
+}
+
+/* Returns the cached snapshot with a reference for the caller to release, or NULL if nothing is cached */
+static HLQCacheSnapshot *acquireCachedHLQSnapshot(MetadataQueryCache *metadataQueryCache) {
+  pthread_mutex_lock(&metadataQueryCache->lock);
+  HLQCacheSnapshot *snapshot = metadataQueryCache->snapshot;
+  if (snapshot != NULL) {
+    snapshot->refCount++;
+  }
+  pthread_mutex_unlock(&metadataQueryCache->lock);
+  return snapshot;
+}
+
+/* Makes the snapshot the cached one in place of any previous snapshot. The caller keeps its own reference. */
+static void publishHLQSnapshot(MetadataQueryCache *metadataQueryCache, HLQCacheSnapshot *snapshot) {
+  pthread_mutex_lock(&metadataQueryCache->lock);
+  HLQCacheSnapshot *previousSnapshot = metadataQueryCache->snapshot;
+  snapshot->refCount++; /* the reference held by the cache */
+  metadataQueryCache->snapshot = snapshot;
+  pthread_mutex_unlock(&metadataQueryCache->lock);
+  if (previousSnapshot != NULL) {
+    releaseHLQSnapshot(metadataQueryCache, previousSnapshot);
+  }
+}
+
+/* Returns a snapshot that is not yet cached, with a reference for the caller to release */
+static HLQCacheSnapshot *queryHLQSnapshot(char *typesArg, int datasetTypeCount, int workAreaSizeArg,
+                                          char **csiFields, int fieldCount) {
+  HLQCacheSnapshot *snapshot = (HLQCacheSnapshot*)safeMalloc(sizeof(HLQCacheSnapshot),"HLQ Cache Snapshot");
+  snapshot->parmblocks = (csi_parmblock* __ptr32 * __ptr32)safeMalloc31(HLQ_FIRST_CHAR_COUNT*sizeof(csi_parmblock* __ptr32),"CSI Parm Results");
+  snapshot->hlqSet = getHLQs(typesArg, datasetTypeCount, workAreaSizeArg, csiFields, fieldCount, snapshot->parmblocks);
+  snapshot->refCount = 1;
+  return snapshot;
+}
+#endif /* __ZOWE_OS_ZOS */
 
 void respondWithHLQNames(HttpResponse *response, MetadataQueryCache *metadataQueryCache) {
 #ifdef __ZOWE_OS_ZOS
@@ -3315,23 +3506,8 @@ void respondWithHLQNames(HttpResponse *response, MetadataQueryCache *metadataQue
 
   int updateCache = (cacheArg != NULL && !strcmp(cacheArg,"true"));
 
-  if (metadataQueryCache->cachedHLQSet && updateCache==FALSE){
-    hlqSet = metadataQueryCache->cachedHLQSet;
-    returnParmsArray = metadataQueryCache->cachedCSIParmblocks;
-  }
-  else{
-    if (metadataQueryCache->cachedHLQSet != NULL){
-      EntryData **entries = metadataQueryCache->cachedHLQSet->entries;
-      for (int i = 0; i < metadataQueryCache->cachedHLQSet->length; i++){
-        EntryData *entry = entries[i];
-        int fieldDataLength = entry->data.fieldInfoHeader.totalLength;
-        int entrySize = sizeof(EntryData)+fieldDataLength-4; /* -4 for the fact that the length is 4 from end of EntryData */
-        safeFree((char*)entries[i],entrySize);
-        safeFree((char*)metadataQueryCache->cachedCSIParmblocks[i],sizeof(csi_parmblock));
-      }
-      safeFree((char*)metadataQueryCache->cachedHLQSet->entries,sizeof(EntryData*)*(metadataQueryCache->cachedHLQSet->length));
-      safeFree((char*)metadataQueryCache->cachedHLQSet,sizeof(EntryDataSet));
-    }
+  HLQCacheSnapshot *snapshot = (updateCache ? NULL : acquireCachedHLQSnapshot(metadataQueryCache));
+  if (snapshot == NULL){
     HttpRequestParam *typesParam = getCheckedParam(request,"types");
     char *typesArg = (typesParam ? typesParam->stringValue : defaultDatasetTypesAllowed);
     int datasetTypeCount = (typesArg == NULL) ? 3 : strlen(typesArg);
@@ -3339,15 +3515,17 @@ void respondWithHLQNames(HttpResponse *response, MetadataQueryCache *metadataQue
     HttpRequestParam *workAreaSizeParam = getCheckedParam(request,"workAreaSize");
     int workAreaSizeArg = (workAreaSizeParam ? workAreaSizeParam->intValue : 0);
 
-    returnParmsArray = (csi_parmblock* __ptr32 * __ptr32)safeMalloc31(29*sizeof(csi_parmblock* __ptr32),"CSI Parm Results");
-    hlqSet = getHLQs(typesArg, datasetTypeCount, workAreaSizeArg, csiFields, fieldCount, returnParmsArray);
+    snapshot = queryHLQSnapshot(typesArg, datasetTypeCount, workAreaSizeArg, csiFields, fieldCount);
+    publishHLQSnapshot(metadataQueryCache, snapshot);
   }
+  hlqSet = snapshot->hlqSet;
+  returnParmsArray = snapshot->parmblocks;
   jsonStart(jPrinter);
   {
     char letterOrSymbol[2];
     letterOrSymbol[1] = '\0';
     jsonStartArray(jPrinter,"csiResults");
-    for (int i = 0; i < 29; i++){
+    for (int i = 0; i < HLQ_FIRST_CHAR_COUNT; i++){
       strncpy(letterOrSymbol,hlqFirstChar+i,1);
       jsonStartObject(jPrinter,NULL);
       jsonAddString(jPrinter, "name", letterOrSymbol);
@@ -3396,8 +3574,7 @@ void respondWithHLQNames(HttpResponse *response, MetadataQueryCache *metadataQue
     jsonEndArray(jPrinter);
   }
   jsonEnd(jPrinter);
-  metadataQueryCache->cachedHLQSet = hlqSet;
-  metadataQueryCache->cachedCSIParmblocks = returnParmsArray;
+  releaseHLQSnapshot(metadataQueryCache, snapshot);
   finishResponse(response);     
 #endif /* __ZOWE_OS_ZOS */
 }
