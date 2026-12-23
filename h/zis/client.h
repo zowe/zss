@@ -273,7 +273,8 @@ static const char *ZIS_GRPRFSRV_SERVICE_RC_DESCRIPTION[] = {
         [RC_ZIS_GRPRFSRV_INTERNAL_SERVICE_FAILED] = "R_admin failed",
         [RC_ZIS_GRPRFSRV_ALLOC_FAILED] = "Alloc function failed",
         [RC_ZIS_GRPRFSRV_USER_CLASS_NOT_READ] = CMS_PROD_ID" class is not read",
-        [RC_ZIS_GRPRFSRV_UNSUPPORTED_ESM] = "ESM not supported"
+        [RC_ZIS_GRPRFSRV_UNSUPPORTED_ESM] = "ESM not supported",
+        [RC_ZIS_GRPRFSRV_INVALID_CHARACTERS] = "Profile has invalid characters"
 };
 
 #define RC_ZIS_SRVC_GRPRFSRV_CLASS_TOO_LONG        (ZIS_MAX_GEN_SRVC_RC + 1)
@@ -317,7 +318,8 @@ static const char *ZIS_ACSLSRV_SERVICE_RC_DESCRIPTION[] = {
         [RC_ZIS_ACSLSRV_INTERNAL_SERVICE_FAILED] = "R_admin failed",
         [RC_ZIS_ACSLSRV_INSUFFICIENT_SPACE] = "Provided buffer is too small",
         [RC_ZIS_ACSLSRV_USER_CLASS_NOT_READ] = CMS_PROD_ID" class is not read",
-        [RC_ZIS_ACSLSRV_UNSUPPORTED_ESM] = "ESM not supported"
+        [RC_ZIS_ACSLSRV_UNSUPPORTED_ESM] = "ESM not supported",
+        [RC_ZIS_ACSLSRV_INVALID_CHARACTERS] = "Profile has invalid characters"
 };
 
 #define RC_ZIS_SRVC_ACSLSRV_CLASS_TOO_LONG          (ZIS_MAX_GEN_SRVC_RC + 1)
@@ -394,7 +396,8 @@ static const char *ZIS_GSADMNSRV_SERVICE_RC_DESCRIPTION[] = {
         [RC_ZIS_GSADMNSRV_USER_CLASS_NOT_READ] = CMS_PROD_ID" class read failed",
         [RC_ZIS_GSADMNSRV_AUTOREFRESH_NOT_READ] = "Auto refresh option read failed",
         [RC_ZIS_GSADMNSRV_OWNER_TOO_LONG] = "Owner name is too long",
-        [RC_ZIS_GSADMNSRV_UNSUPPORTED_ESM] = "ESM not supported"
+        [RC_ZIS_GSADMNSRV_UNSUPPORTED_ESM] = "ESM not supported",
+        [RC_ZIS_GSADMNSRV_INVALID_CHARACTERS] = "Profile, owner or user ID has invalid characters"
 };
 
 #define RC_ZIS_SRVC_PADMIN_USERID_NULL            (ZIS_MAX_GEN_SRVC_RC + 1)
@@ -480,7 +483,8 @@ static const char *ZIS_GRPALSRV_SERVICE_RC_DESCRIPTION[] = {
         [RC_ZIS_GRPALSRV_ALLOC_FAILED] = "Alloc function failed",
         [RC_ZIS_GRPALSRV_INTERNAL_SERVICE_FAILED] = "R_admin failed",
         [RC_ZIS_GRPALSRV_INSUFFICIENT_SPACE] = "Provided buffer is too small",
-        [RC_ZIS_GRPALSRV_UNSUPPORTED_ESM] = "ESM not supported"
+        [RC_ZIS_GRPALSRV_UNSUPPORTED_ESM] = "ESM not supported",
+        [RC_ZIS_GRPALSRV_INVALID_CHARACTERS] = "Group has invalid characters"
 };
 
 #define RC_ZIS_SRVC_GRPALSRV_GROUP_NULL             (ZIS_MAX_GEN_SRVC_RC + 1)
@@ -554,7 +558,8 @@ static const char *ZIS_GRPASRV_SERVICE_RC_DESCRIPTION[] = {
         [RC_ZIS_GRPASRV_USER_CLASS_TOO_LONG] = CMS_PROD_ID" class is too long",
         [RC_ZIS_GRPASRV_USER_CLASS_NOT_READ] = CMS_PROD_ID" class read failed",
         [RC_ZIS_GRPASRV_AUTOREFRESH_NOT_READ] = "Auto refresh option read failed",
-        [RC_ZIS_GRPASRV_UNSUPPORTED_ESM] = "ESM not supported"
+        [RC_ZIS_GRPASRV_UNSUPPORTED_ESM] = "ESM not supported",
+        [RC_ZIS_GRPASRV_INVALID_CHARACTERS] = "Group, superior group or user ID has invalid characters"
 };
 
 #define RC_ZIS_SRVC_GADMIN_GROUP_NULL             (ZIS_MAX_GEN_SRVC_RC + 1)

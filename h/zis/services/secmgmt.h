@@ -184,7 +184,8 @@ void *zisGenresProfilesServiceGetServiceData(const struct ZISParmSet_tag *parms)
 #define RC_ZIS_GRPRFSRV_ALLOC_FAILED              17
 #define RC_ZIS_GRPRFSRV_USER_CLASS_NOT_READ       18
 #define RC_ZIS_GRPRFSRV_UNSUPPORTED_ESM           19
-#define RC_ZIS_GRPRFSRV_MAX_RC                    19
+#define RC_ZIS_GRPRFSRV_INVALID_CHARACTERS        20
+#define RC_ZIS_GRPRFSRV_MAX_RC                    20
 
 /*** General resource access list service ***/
 
@@ -250,7 +251,8 @@ void *zisGenresAccessListServiceGetServiceData(const struct ZISParmSet_tag *parm
 #define RC_ZIS_ACSLSRV_INSUFFICIENT_SPACE         16
 #define RC_ZIS_ACSLSRV_USER_CLASS_NOT_READ        17
 #define RC_ZIS_ACSLSRV_UNSUPPORTED_ESM            18
-#define RC_ZIS_ACSLSRV_MAX_RC                     18
+#define RC_ZIS_ACSLSRV_INVALID_CHARACTERS         19
+#define RC_ZIS_ACSLSRV_MAX_RC                     19
 
 /*** General resource profile administration service ***/
 
@@ -351,7 +353,8 @@ void *zisGenresProfileAdminServiceGetServiceData(const struct ZISParmSet_tag *pa
 #define RC_ZIS_GSADMNSRV_AUTOREFRESH_NOT_READ     21
 #define RC_ZIS_GSADMNSRV_OWNER_TOO_LONG           22
 #define RC_ZIS_GSADMNSRV_UNSUPPORTED_ESM          23
-#define RC_ZIS_GSADMNSRV_MAX_RC                   23
+#define RC_ZIS_GSADMNSRV_INVALID_CHARACTERS       24
+#define RC_ZIS_GSADMNSRV_MAX_RC                   24
 
 /*** Group profile service ***/
 
@@ -478,7 +481,8 @@ void *zisGroupAccessListServiceGetServiceData(const struct ZISParmSet_tag *parms
 #define RC_ZIS_GRPALSRV_INTERNAL_SERVICE_FAILED   14
 #define RC_ZIS_GRPALSRV_INSUFFICIENT_SPACE        15
 #define RC_ZIS_GRPALSRV_UNSUPPORTED_ESM           16
-#define RC_ZIS_GRPALSRV_MAX_RC                    16
+#define RC_ZIS_GRPALSRV_INVALID_CHARACTERS        17
+#define RC_ZIS_GRPALSRV_MAX_RC                    17
 
 /*** Group administration service ***/
 
@@ -580,7 +584,8 @@ void *zisGroupAdminServiceGetServiceData(const struct ZISParmSet_tag *parms);
 #define RC_ZIS_GRPASRV_USER_CLASS_NOT_READ        20
 #define RC_ZIS_GRPASRV_AUTOREFRESH_NOT_READ       21
 #define RC_ZIS_GRPASRV_UNSUPPORTED_ESM            22
-#define RC_ZIS_GRPASRV_MAX_RC                     22
+#define RC_ZIS_GRPASRV_INVALID_CHARACTERS         23
+#define RC_ZIS_GRPASRV_MAX_RC                     23
 
 #endif /* ZIS_SERVICES_SECMGMT_H_ */
 
